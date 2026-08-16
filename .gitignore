@@ -1,0 +1,35 @@
+# ===== Android 标准忽略 =====
+*.iml
+.gradle*/
+.idea/
+.DS_Store
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+local.properties
+*.apk
+*.aar
+*.ap_
+*.aab
+*.dex
+*.class
+*.jks
+*.keystore
+
+# ===== 本项目里混杂的构建/诊断垃圾目录 =====
+.gradle_home/
+.gradle_home_broken/
+.gradle_old_*/
+.gradle_uh_real/
+.gradle_wrapper_home/
+.gradle_old_1786680962/
+native_app_build/
+apk_build/
+# 诊断日志
+build_output.txt
+build_real.txt
+stacktrace.txt
+run_build.bat
+_trash_build_*/
+_trash_gradle_*/
