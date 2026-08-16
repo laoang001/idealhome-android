@@ -27,6 +27,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -41,6 +42,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.idealhome.app.ui.add.AddKind
 import com.idealhome.app.ui.add.AddSheets
@@ -80,6 +84,20 @@ fun MainScreen() {
     fun toast(m: String) = Toast.makeText(ctx, m, Toast.LENGTH_SHORT).show()
 
     LaunchedEffect(Unit) { vm.refreshToday() }
+
+    // 自动云同步：进前台拉取合并，退后台推送全量（仅在开启自动同步且有配置时）
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> vm.triggerPull()
+                Lifecycle.Event.ON_STOP -> vm.triggerPush()
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
 
     val voicePermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()

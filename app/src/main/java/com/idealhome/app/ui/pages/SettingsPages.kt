@@ -42,7 +42,11 @@ import com.idealhome.app.ui.theme.Blue
 import com.idealhome.app.ui.theme.Green
 import com.idealhome.app.ui.theme.Teal
 import com.idealhome.app.vm.AppViewModel
+import com.idealhome.app.vm.AppViewModel.SyncStatus
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** AI 设置页：本地/云端双模式 + 云端配置 + 讯飞开关 */
 @Composable
@@ -107,74 +111,134 @@ fun AiSettingsScreen(vm: AppViewModel, onBack: () -> Unit) {
     }
 }
 
-/** WebDAV 备份页 */
-@Composable
-fun WebDavScreen(vm: AppViewModel, onBack: () -> Unit) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val cfg by vm.prefs.webDav.collectAsStateWithLifecycle(initialValue = com.idealhome.app.data.WebDavConfig())
+    /** 账号与云同步页 */
+    @Composable
+    fun WebDavScreen(vm: AppViewModel, onBack: () -> Unit) {
+        val ctx = LocalContext.current
+        val scope = rememberCoroutineScope()
+        val cfg by vm.prefs.webDav.collectAsStateWithLifecycle(initialValue = com.idealhome.app.data.WebDavConfig())
+        val autoSync by vm.prefs.autoSync.collectAsStateWithLifecycle(initialValue = true)
+        val lastSyncAt by vm.prefs.lastSyncAt.collectAsStateWithLifecycle(initialValue = 0L)
+        val sync by vm.syncState.collectAsStateWithLifecycle(initialValue = AppViewModel.SyncState())
 
-    var url by remember(cfg.url) { mutableStateOf(cfg.url) }
-    var user by remember(cfg.user) { mutableStateOf(cfg.user) }
-    var pass by remember(cfg.password) { mutableStateOf(cfg.password) }
+        var url by remember(cfg.url) { mutableStateOf(cfg.url) }
+        var user by remember(cfg.user) { mutableStateOf(cfg.user) }
+        var pass by remember(cfg.password) { mutableStateOf(cfg.password) }
 
-    fun toast(m: String) = Toast.makeText(ctx, m, Toast.LENGTH_SHORT).show()
+        fun toast(m: String) = Toast.makeText(ctx, m, Toast.LENGTH_SHORT).show()
+        fun hostOf(u: String): String = runCatching { java.net.URI(u).host }.getOrDefault(u)
+        fun fmtSyncTime(ts: Long): String = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(ts))
 
-    SubShell("WebDAV 备份", onBack) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
-            Spacer(Modifier.height(10.dp))
-            Text("支持坚果云等任意 WebDAV 服务", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(14.dp))
-            Text("服务器地址", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(6.dp))
-            TextFieldBox(url) { url = it }
-            Spacer(Modifier.height(10.dp))
-            Text("账号", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(6.dp))
-            TextFieldBox(user) { user = it }
-            Spacer(Modifier.height(10.dp))
-            Text("应用密码", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(6.dp))
-            TextFieldBox(pass) { pass = it }
-            Spacer(Modifier.height(14.dp))
-            Button(
-                onClick = { scope.launch { vm.prefs.setWebDav(url.trim(), user.trim(), pass.trim()) }; toast("配置已保存") },
-                shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Blue)
-            ) { Text("保存配置") }
+        SubShell("账号与云同步", onBack) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
+                Spacer(Modifier.height(10.dp))
+                Text("登录 WebDAV（坚果云等）即开启云同步：数据自动在设备间跟随", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(14.dp))
 
-            Spacer(Modifier.height(22.dp))
-            Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
+                // 已登录账号卡
+                if (cfg.url.isNotBlank()) {
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                            .background(Blue.copy(alpha = 0.08f)).padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("●", fontSize = 14.sp, color = Green)
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text("已登录账号", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("${cfg.user}@${hostOf(cfg.url)}", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+
+                Text("服务器地址", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                TextFieldBox(url) { url = it }
+                Spacer(Modifier.height(10.dp))
+                Text("账号", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                TextFieldBox(user) { user = it }
+                Spacer(Modifier.height(10.dp))
+                Text("应用密码", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                TextFieldBox(pass) { pass = it }
+                Spacer(Modifier.height(14.dp))
                 Button(
                     onClick = {
-                        if (cfg.url.isBlank()) { toast("请先保存 WebDAV 配置"); return@Button }
-                        vm.backupToWebDav(cfg) { toast(it) }
+                        scope.launch { vm.prefs.setWebDav(url.trim(), user.trim(), pass.trim()) }
+                        toast("配置已保存")
+                        vm.syncNow { toast(it) }
                     },
+                    shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Blue)
+                ) { Text("保存并登录") }
+
+                Spacer(Modifier.height(18.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text("自动同步", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text("进前台拉取、退后台备份", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = autoSync, onCheckedChange = { scope.launch { vm.prefs.setAutoSync(it) } })
+                }
+                Spacer(Modifier.height(10.dp))
+                val statusText = when (sync.status) {
+                    SyncStatus.SYNCING -> "同步中…"
+                    SyncStatus.SUCCESS -> "已同步" + if (sync.lastSyncAt > 0) " · " + fmtSyncTime(sync.lastSyncAt) else ""
+                    SyncStatus.FAILED -> "同步失败：${sync.message}"
+                    else -> if (lastSyncAt > 0) "上次同步：" + fmtSyncTime(lastSyncAt) else "尚未同步"
+                }
+                Text(
+                    statusText, fontSize = 12.sp,
+                    color = when (sync.status) {
+                        SyncStatus.FAILED -> MaterialTheme.colorScheme.error
+                        SyncStatus.SYNCING -> Blue
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+                Spacer(Modifier.height(12.dp))
+                Button(
+                    onClick = { vm.syncNow { toast(it) } },
                     shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Teal)
-                ) { Text("备份到云端") }
+                ) { Text("立即同步") }
+
+                Spacer(Modifier.height(22.dp))
+                Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = {
+                            if (cfg.url.isBlank()) toast("请先保存 WebDAV 配置")
+                            else vm.backupToWebDav(cfg) { toast(it) }
+                        },
+                        shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                    ) { Text("仅备份", color = MaterialTheme.colorScheme.onSurface) }
+                    Button(
+                        onClick = {
+                            if (cfg.url.isBlank()) toast("请先保存 WebDAV 配置")
+                            else vm.restoreFromWebDav(cfg) { toast(it) }
+                        },
+                        shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                    ) { Text("仅恢复", color = MaterialTheme.colorScheme.onSurface) }
+                }
+                Spacer(Modifier.height(16.dp))
+                Text("说明：同步走 WebDAV 全量 JSON，仅增不删——多设备离线各写、联网后互相合并，不会丢数据；删除不跨设备传播。数据存于你自己的网盘，不经任何第三方。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(10.dp))
                 Button(
                     onClick = {
-                        if (cfg.url.isBlank()) { toast("请先保存 WebDAV 配置"); return@Button }
-                        vm.restoreFromWebDav(cfg) { toast(it) }
+                        val json = vm.exportJson()
+                        val file = java.io.File(ctx.getExternalFilesDir(null), "idealhome_export.json")
+                        file.writeText(json)
+                        toast("已导出到 ${file.absolutePath}")
                     },
-                    shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Green)
-                ) { Text("从云端恢复") }
+                    shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) { Text("导出 JSON 到本地", color = MaterialTheme.colorScheme.onSurface) }
+                Spacer(Modifier.height(30.dp))
             }
-            Spacer(Modifier.height(16.dp))
-            Text("备份内容：SQLite 数据库 + JSON 导出；恢复走 JSON 导入（安全，不覆盖本地结构）", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(10.dp))
-            Button(
-                onClick = {
-                    val json = vm.exportJson()
-                    val file = java.io.File(ctx.getExternalFilesDir(null), "idealhome_export.json")
-                    file.writeText(json)
-                    toast("已导出到 ${file.absolutePath}")
-                },
-                shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-            ) { Text("导出 JSON 到本地", color = MaterialTheme.colorScheme.onSurface) }
-            Spacer(Modifier.height(30.dp))
         }
     }
-}
 
 @Composable
 private fun TextFieldBox(value: String, onChange: (String) -> Unit) {

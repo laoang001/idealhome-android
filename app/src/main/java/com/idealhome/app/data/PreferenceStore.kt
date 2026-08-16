@@ -3,6 +3,7 @@ package com.idealhome.app.data
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -35,6 +36,8 @@ class PreferenceStore(private val context: Context) {
         val DAV_URL = stringPreferencesKey("dav_url")
         val DAV_USER = stringPreferencesKey("dav_user")
         val DAV_PASS = stringPreferencesKey("dav_pass")
+        val AUTO_SYNC = booleanPreferencesKey("auto_sync")
+        val LAST_SYNC_AT = longPreferencesKey("last_sync_at")
         val BUDGET = stringPreferencesKey("monthly_budget")
     }
 
@@ -51,6 +54,8 @@ class PreferenceStore(private val context: Context) {
     val webDav: Flow<WebDavConfig> = context.dataStore.data.map {
         WebDavConfig(it[Keys.DAV_URL] ?: "", it[Keys.DAV_USER] ?: "", it[Keys.DAV_PASS] ?: "")
     }
+    val autoSync: Flow<Boolean> = context.dataStore.data.map { it[Keys.AUTO_SYNC] ?: true }
+    val lastSyncAt: Flow<Long> = context.dataStore.data.map { it[Keys.LAST_SYNC_AT] ?: 0L }
     val monthlyBudget: Flow<Double> = context.dataStore.data.map { it[Keys.BUDGET]?.toDoubleOrNull() ?: 0.0 }
 
     suspend fun setBudget(v: Double) = context.dataStore.edit { it[Keys.BUDGET] = v.toString() }
@@ -64,4 +69,6 @@ class PreferenceStore(private val context: Context) {
     suspend fun setWebDav(url: String, user: String, pass: String) = context.dataStore.edit {
         it[Keys.DAV_URL] = url; it[Keys.DAV_USER] = user; it[Keys.DAV_PASS] = pass
     }
+    suspend fun setAutoSync(v: Boolean) = context.dataStore.edit { it[Keys.AUTO_SYNC] = v }
+    suspend fun setLastSyncAt(v: Long) = context.dataStore.edit { it[Keys.LAST_SYNC_AT] = v }
 }

@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -662,44 +663,100 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         count
     }
 
-    // ---- WebDAV 备份 / 恢复 ----
-    fun backupToWebDav(cfg: WebDavConfig, onResult: (String) -> Unit) = viewModelScope.launch {
-        val r = withContext(Dispatchers.IO) {
-            try {
-                val base = cfg.url.trimEnd('/')
-                val auth = Credentials.basic(cfg.user, cfg.password)
-                // 只上传 JSON 导出（恢复只读它）。不再上传 idealhome.db——
-                // ① 恢复流程根本不用它，纯浪费流量/空间；
-                // ② Room WAL 模式下 -wal/-shm 未随主文件备份，db 文件可能缺最近写入，留着是隐患。
-                val json = exportJson()
-                val jsonReq = Request.Builder()
-                    .url("$base/idealhome_export.json")
-                    .put(json.toRequestBody("application/json".toMediaType()))
-                    .header("Authorization", auth).build()
-                client.newCall(jsonReq).execute().use { if (!it.isSuccessful) return@withContext "JSON 备份失败 HTTP ${it.code}" }
-                "备份成功（${json.toByteArray().size / 1024} KB）"
-            } catch (e: Exception) { "备份失败：${e.message}" }
-        }
-        onResult(r)
+    // ---- 云同步状态 ----
+    enum class SyncStatus { IDLE, SYNCING, SUCCESS, FAILED }
+    data class SyncState(
+        val status: SyncStatus = SyncStatus.IDLE,
+        val lastSyncAt: Long = 0L,
+        val message: String = ""
+    )
+    private val _syncState = MutableStateFlow(SyncState())
+    val syncState: StateFlow<SyncState> = _syncState.asStateFlow()
+
+    private suspend fun doBackup(cfg: WebDavConfig): String = withContext(Dispatchers.IO) {
+        try {
+            val base = cfg.url.trimEnd('/')
+            val auth = Credentials.basic(cfg.user, cfg.password)
+            // 只上传 JSON 导出（恢复只读它）。不再上传 idealhome.db——
+            // ① 恢复流程根本不用它，纯浪费流量/空间；
+            // ② Room WAL 模式下 -wal/-shm 未随主文件备份，db 文件可能缺最近写入，留着是隐患。
+            val json = exportJson()
+            val jsonReq = Request.Builder()
+                .url("$base/idealhome_export.json")
+                .put(json.toRequestBody("application/json".toMediaType()))
+                .header("Authorization", auth).build()
+            client.newCall(jsonReq).execute().use { if (!it.isSuccessful) return@withContext "JSON 备份失败 HTTP ${it.code}" }
+            "备份成功（${json.toByteArray().size / 1024} KB）"
+        } catch (e: Exception) { "备份失败：${e.message}" }
     }
 
-    fun restoreFromWebDav(cfg: WebDavConfig, onResult: (String) -> Unit) = viewModelScope.launch {
-        val r = withContext(Dispatchers.IO) {
-            try {
-                val base = cfg.url.trimEnd('/')
-                val auth = Credentials.basic(cfg.user, cfg.password)
-                val req = Request.Builder()
-                    .url("$base/idealhome_export.json")
-                    .header("Authorization", auth).get().build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@withContext "恢复失败 HTTP ${resp.code}"
-                    val json = resp.body?.string() ?: return@withContext "恢复失败：空响应"
-                    val count = importJson(json)
-                    "恢复成功：导入 $count 条记录"
-                }
-            } catch (e: Exception) { "恢复失败：${e.message}" }
-        }
-        onResult(r)
+    private suspend fun doRestore(cfg: WebDavConfig): String = withContext(Dispatchers.IO) {
+        try {
+            val base = cfg.url.trimEnd('/')
+            val auth = Credentials.basic(cfg.user, cfg.password)
+            val req = Request.Builder()
+                .url("$base/idealhome_export.json")
+                .header("Authorization", auth).get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext "恢复失败 HTTP ${resp.code}"
+                val json = resp.body?.string() ?: return@withContext "恢复失败：空响应"
+                val count = importJson(json)
+                "恢复成功：导入 $count 条记录"
+            }
+        } catch (e: Exception) { "恢复失败：${e.message}" }
+    }
+
+    // 手动按钮保持原语义
+    fun backupToWebDav(cfg: WebDavConfig, onResult: (String) -> Unit) = viewModelScope.launch { onResult(doBackup(cfg)) }
+    fun restoreFromWebDav(cfg: WebDavConfig, onResult: (String) -> Unit) = viewModelScope.launch { onResult(doRestore(cfg)) }
+
+    // ---- 自动同步：进前台拉合并、退后台推全量 ----
+    /** 进前台：从云端拉取并合并（只增不删，天然不丢数据） */
+    fun triggerPull() = viewModelScope.launch {
+        val cfg = prefs.webDav.first()
+        if (!prefs.autoSync.first() || cfg.url.isBlank()) return@launch
+        _syncState.value = _syncState.value.copy(status = SyncStatus.SYNCING, message = "正在同步…")
+        val r = doRestore(cfg)
+        val ok = r.startsWith("恢复成功")
+        val ts = if (ok) System.currentTimeMillis() else _syncState.value.lastSyncAt
+        _syncState.value = _syncState.value.copy(
+            status = if (ok) SyncStatus.SUCCESS else SyncStatus.FAILED,
+            lastSyncAt = ts, message = r
+        )
+        if (ok) prefs.setLastSyncAt(ts)
+    }
+
+    /** 退后台：把本地全量推到云端 */
+    fun triggerPush() = viewModelScope.launch {
+        val cfg = prefs.webDav.first()
+        if (!prefs.autoSync.first() || cfg.url.isBlank()) return@launch
+        _syncState.value = _syncState.value.copy(status = SyncStatus.SYNCING, message = "正在同步…")
+        val r = doBackup(cfg)
+        val ok = r.startsWith("备份成功")
+        val ts = if (ok) System.currentTimeMillis() else _syncState.value.lastSyncAt
+        _syncState.value = _syncState.value.copy(
+            status = if (ok) SyncStatus.SUCCESS else SyncStatus.FAILED,
+            lastSyncAt = ts, message = r
+        )
+        if (ok) prefs.setLastSyncAt(ts)
+    }
+
+    /** 手动"立即同步"：先拉后推，保证双向不丢 */
+    fun syncNow(onResult: (String) -> Unit = {}) = viewModelScope.launch {
+        val cfg = prefs.webDav.first()
+        if (cfg.url.isBlank()) { onResult("请先保存 WebDAV 配置"); return@launch }
+        _syncState.value = _syncState.value.copy(status = SyncStatus.SYNCING, message = "正在同步…")
+        val pull = doRestore(cfg)
+        val push = doBackup(cfg)
+        val ok = pull.startsWith("恢复成功") && push.startsWith("备份成功")
+        val ts = if (ok) System.currentTimeMillis() else _syncState.value.lastSyncAt
+        _syncState.value = _syncState.value.copy(
+            status = if (ok) SyncStatus.SUCCESS else SyncStatus.FAILED,
+            lastSyncAt = ts,
+            message = if (ok) "同步成功（$pull / $push）" else "同步部分失败：$pull / $push"
+        )
+        if (ok) prefs.setLastSyncAt(ts)
+        onResult(_syncState.value.message)
     }
 
     private fun dayStartMillis(): Long =

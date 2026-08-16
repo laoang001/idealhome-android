@@ -66,7 +66,7 @@ import java.util.Date
 import java.util.Locale
 
 /** 全局版本号：每个页面标题都带上 */
-const val APP_VERSION = "v0.8.5"
+const val APP_VERSION = "v0.8.7"
 
 /** 事件类型 → 语义色（对齐 v4） */
 fun typeColor(type: EventType): Color = when (type) {
